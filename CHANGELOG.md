@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 (2026-12-16)
+
+- Respect `max_depth` when a part is split into a number and text, such as `1a`
+- Fix quadratic parse time for parts with a long run of digits
+
 ## 0.2.1 (2025-10-31)
 
 - Hide `cfg(tarpaulin)` warning during compilation
