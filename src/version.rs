@@ -364,16 +364,19 @@ fn split_version_str<'a>(
                 // if the number overflows, handle it as text
                 let split_at = part
                     .char_indices()
-                    .take(part.len() - 1)
-                    .take_while(|(_, c)| c.is_ascii_digit())
-                    .map(|(i, c)| (i, c, part.chars().nth(i + 1).unwrap()))
-                    .filter(|(_, _, b)| b.is_alphabetic())
-                    .map(|(i, _, _)| i)
-                    .next();
+                    .find(|(_, c)| !c.is_ascii_digit())
+                    .filter(|&(i, c)| i > 0 && c.is_alphabetic())
+                    .map(|(i, _)| i);
                 if let Some(at) = split_at {
-                    if let Ok(n) = part[..=at].parse() {
+                    if let Ok(n) = part[..at].parse() {
                         parts.push(Part::Number(n));
-                        parts.push(Part::Text(&part[at + 1..]));
+                        if used_manifest
+                            .max_depth
+                            .map(|max| parts.len() < max)
+                            .unwrap_or(true)
+                        {
+                            parts.push(Part::Text(&part[at..]));
+                        }
                     } else {
                         parts.push(Part::Text(part));
                     }
@@ -790,5 +793,43 @@ mod tests {
 
         // Assert an exceptional case, compare to not equal
         assert!(Version::from("1.2").unwrap() != Version::from("1.2.3").unwrap());
+    }
+
+    #[test]
+    fn split_number_text_respects_max_depth() {
+        let mut manifest = Manifest::default();
+        manifest.max_depth = Some(1);
+        let ver = Version::from_manifest("1a", &manifest).unwrap();
+        assert_eq!(ver.parts(), &[Part::Number(1)]);
+
+        manifest.max_depth = Some(2);
+        let ver = Version::from_manifest("1.2beta", &manifest).unwrap();
+        assert_eq!(ver.parts(), &[Part::Number(1), Part::Number(2)]);
+
+        manifest.max_depth = Some(3);
+        let ver = Version::from_manifest("1.2beta", &manifest).unwrap();
+        assert_eq!(
+            ver.parts(),
+            &[Part::Number(1), Part::Number(2), Part::Text("beta")]
+        );
+    }
+
+    #[test]
+    fn split_number_text_handles_multibyte_and_long_digits() {
+        let ver = Version::from("1.2α").unwrap();
+        assert_eq!(
+            ver.parts(),
+            &[Part::Number(1), Part::Number(2), Part::Text("α")]
+        );
+
+        // Long overflowing digit sequence should finish in linear time without panicking.
+        let mut long_ver = String::from("1.");
+        for _ in 0..20_000 {
+            long_ver.push('9');
+        }
+        long_ver.push('a');
+        let ver = Version::from(&long_ver).unwrap();
+        assert_eq!(ver.parts().len(), 2);
+        assert_eq!(ver.parts()[0], Part::Number(1));
     }
 }
