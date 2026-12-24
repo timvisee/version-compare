@@ -118,7 +118,8 @@ pub const COMBIS: &[VersionCombi] = &[
     VersionCombi("1.2.3.dev.1", "1.2.3.alpha", Cmp::Gt, None),
     VersionCombi("1.2.3-dev-1", "1.2.3-alpha", Cmp::Gt, None),
     VersionCombi("version-compare 3.2.0 / build 0932", "3.2.5", Cmp::Lt, None),
-    VersionCombi("version-compare 3.2.0 / build 0932", "3.1.1", Cmp::Gt, None),
+    // Text sorts before numbers, so leading text makes a version less (see issue #30)
+    VersionCombi("version-compare 3.2.0 / build 0932", "3.1.1", Cmp::Lt, None),
     VersionCombi(
         "version-compare 1.4.1 / build 0043",
         "version-compare 1.4.1 / build 0043",

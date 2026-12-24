@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Make the default version ordering a total order, so sorting versions no longer panics: text sorts before numbers, and numbers above `i32::MAX` compare by numeric value
+
 ## 0.2.2 (2026-12-16)
 
 - Respect `max_depth` when a part is split into a number and text, such as `1a`
