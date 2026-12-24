@@ -420,26 +420,20 @@ fn compare_iter<'a>(
                 continue;
             }
 
+            // If we only have a zero (as text, because it has leading zeros or overflows) on
+            // the lhs, continue
+            (Part::Text(lhs), None) if is_digits(lhs) && digits_trimmed(lhs).is_empty() => {
+                continue;
+            }
+
+            // If we only have a number (as text, because it overflows) on the lhs, it is greater
+            (Part::Text(lhs), None) if is_digits(lhs) => return Cmp::Gt,
+
             // If we only have text on the lhs, it is less
             (Part::Text(_), None) => return Cmp::Lt,
 
             // If we have anything else on the lhs, it is greater
             (_, None) => return Cmp::Gt,
-
-            // Compare numbers
-            (Part::Number(lhs), Some(Part::Number(rhs))) => match Cmp::from(lhs.cmp(rhs)) {
-                Cmp::Eq => {}
-                cmp => return cmp,
-            },
-
-            // Compare text
-            (Part::Text(lhs), Some(Part::Text(rhs))) => {
-                // Normalize case and compare text: "RC1" will be less than "RC2"
-                match Cmp::from(lhs.to_lowercase().cmp(&rhs.to_lowercase())) {
-                    Cmp::Eq => {}
-                    cmp => return cmp,
-                }
-            }
 
             // For GNU ordering we have a special number/text comparison
             (lhs @ Part::Number(_), Some(rhs @ Part::Text(_)))
@@ -452,8 +446,11 @@ fn compare_iter<'a>(
                 }
             }
 
-            // TODO: decide what to do for other type combinations
-            _ => {}
+            // Otherwise use the default ordering of parts
+            (lhs, Some(rhs)) => match compare_parts(lhs, rhs) {
+                Cmp::Eq => {}
+                cmp => return cmp,
+            },
         }
     }
 
@@ -464,6 +461,51 @@ fn compare_iter<'a>(
 
         // Nothing more to iterate over, the versions should be equal
         None => Cmp::Eq,
+    }
+}
+
+/// Check whether the given text part consists of ASCII digits only.
+///
+/// Such a part is a number that did not fit in a `Part::Number`.
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Strip the leading zeros of a string of digits.
+fn digits_trimmed(digits: &str) -> &str {
+    digits.trim_start_matches('0')
+}
+
+/// Compare two strings of digits by their numeric value, without parsing them.
+fn compare_digits(lhs: &str, rhs: &str) -> Cmp {
+    let (lhs, rhs) = (digits_trimmed(lhs), digits_trimmed(rhs));
+    Cmp::from(lhs.len().cmp(&rhs.len()).then_with(|| lhs.cmp(rhs)))
+}
+
+/// Compare two version parts with the default ordering.
+///
+/// This is a total order, which is needed for sorting versions:
+///
+/// - Text that is not a number, compared case insensitive, is less than any number.
+/// - Numbers, including digit-only text that overflows `i32`, are compared by numeric value.
+fn compare_parts(lhs: &Part, rhs: &Part) -> Cmp {
+    match (lhs, rhs) {
+        (Part::Number(lhs), Part::Number(rhs)) => Cmp::from(lhs.cmp(rhs)),
+        (Part::Number(lhs), Part::Text(rhs)) if is_digits(rhs) => {
+            compare_digits(&lhs.to_string(), rhs)
+        }
+        (Part::Text(lhs), Part::Number(rhs)) if is_digits(lhs) => {
+            compare_digits(lhs, &rhs.to_string())
+        }
+        (Part::Number(_), Part::Text(_)) => Cmp::Gt,
+        (Part::Text(_), Part::Number(_)) => Cmp::Lt,
+        (Part::Text(lhs), Part::Text(rhs)) => match (is_digits(lhs), is_digits(rhs)) {
+            (true, true) => compare_digits(lhs, rhs),
+            (true, false) => Cmp::Gt,
+            (false, true) => Cmp::Lt,
+            // Normalize case and compare text: "RC1" will be less than "RC2"
+            (false, false) => Cmp::from(lhs.to_lowercase().cmp(&rhs.to_lowercase())),
+        },
     }
 }
 
@@ -520,6 +562,118 @@ mod tests {
     use crate::{Cmp, Manifest, Part};
 
     use super::Version;
+
+    #[test]
+    fn compare_number_and_text_is_total_order() {
+        // Issue #30: a number and a text part at the same position were equal
+        assert_eq!(
+            Version::from("0.2.alpha.2")
+                .unwrap()
+                .compare(Version::from("0.2.0.2").unwrap()),
+            Cmp::Lt
+        );
+        assert_eq!(
+            Version::from("0.2.0.2")
+                .unwrap()
+                .compare(Version::from("0.2").unwrap()),
+            Cmp::Gt
+        );
+        assert_eq!(
+            Version::from("0.2")
+                .unwrap()
+                .compare(Version::from("0.2.alpha.2").unwrap()),
+            Cmp::Gt
+        );
+
+        // Numbers above i32::MAX are stored as text, but are still numbers
+        assert_eq!(
+            Version::from("1.3000000000")
+                .unwrap()
+                .compare(Version::from("1.2").unwrap()),
+            Cmp::Gt
+        );
+        assert_eq!(
+            Version::from("1.3000000000")
+                .unwrap()
+                .compare(Version::from("1").unwrap()),
+            Cmp::Gt
+        );
+        assert_eq!(
+            Version::from("1.3000000000")
+                .unwrap()
+                .compare(Version::from("1.10000000000").unwrap()),
+            Cmp::Lt
+        );
+        assert_eq!(
+            Version::from("1.0000000000000")
+                .unwrap()
+                .compare(Version::from("1").unwrap()),
+            Cmp::Eq
+        );
+
+        // Sorting must not panic on a non-total order, and must be consistent
+        let list = [
+            "0.2.1.3",
+            "1.1",
+            "0.0.2",
+            "0.2.alpha.2",
+            "2.1.0.1",
+            "1.0.rc1.2",
+            "0.2",
+            "2.0.beta",
+            "1.1.3",
+            "2.0",
+            "1.1",
+            "0.2.1",
+            "0.0",
+            "2.0.1",
+            "1.0",
+            "1.2.3.0",
+            "2.1",
+            "0.2.0.2",
+            "0.1.rc1.alpha",
+            "0.2.3",
+            "0.0",
+            "2.1",
+            "2.1.2.0",
+            "0.2",
+            "2.0.0",
+            "0.2.0",
+            "2.1.1.0",
+            "1.1.beta.2",
+            "1.2.1.2",
+            "2.0.1.alpha",
+            "2.2.3",
+            "0.0",
+            "1.3000000000",
+            "1.2",
+            "1.10000000000",
+            "1",
+        ];
+        let mut v: Vec<Version> = list.iter().map(|s| Version::from(s).unwrap()).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for pair in v.windows(2) {
+            assert_ne!(
+                pair[0].compare(&pair[1]),
+                Cmp::Gt,
+                "{} > {}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // Exhaustively check antisymmetry and transitivity
+        for a in &v {
+            for b in &v {
+                assert_eq!(a.compare(b), b.compare(a).flip(), "{} vs {}", a, b);
+                for c in &v {
+                    if a.compare(b) != Cmp::Gt && b.compare(c) != Cmp::Gt {
+                        assert_ne!(a.compare(c), Cmp::Gt, "{} <= {} <= {}", a, b, c);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     // TODO: This doesn't really test whether this method fully works
